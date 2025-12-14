@@ -1,3 +1,5 @@
+// Modified by Devang on 2025-12-15
+// Changes: add tests for NewWithTLSConfig for programmatic TLS Config.
 package syslog
 
 import (

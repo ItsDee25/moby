@@ -1,4 +1,5 @@
-// Package syslog provides the logdriver for forwarding server logs to syslog endpoints.
+// Modified by Devang on 2025-12-15
+// Changes: add NewWithTLSConfig for programmatic TLS Config.
 package syslog
 
 import (
