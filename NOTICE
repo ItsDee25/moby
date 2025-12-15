@@ -17,3 +17,12 @@ violate applicable laws.
 For more information, please see https://www.bis.doc.gov
 
 See also https://www.apache.org/dev/crypto.html and/or seek legal counsel.
+
+--------------------------------------------------------------------------------
+Modifications Copyright 2025 Devang
+Licensed under the Apache License, Version 2.0.
+
+Modifications:
+- daemon/logger/syslog/syslog.go: Added NewWithTLSConfig for programmatic TLS configuration.
+- daemon/logger/syslog/syslog_test.go: Added unit tests for NewWithTLSConfig.
+--------------------------------------------------------------------------------

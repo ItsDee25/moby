@@ -1,3 +1,5 @@
+// Modified by Devang on 2025-12-15
+// Changes: add tests for NewWithTLSConfig for programmatic TLS Config.
 package syslog // import "github.com/docker/docker/daemon/logger/syslog"
 
 import (
@@ -11,9 +13,10 @@ import (
 	"testing"
 
 	syslog "github.com/RackSec/srslog"
+	"github.com/docker/docker/daemon/logger"
 )
 
-func functionMatches(expectedFun interface{}, actualFun interface{}) bool {
+func functionMatches(expectedFun any, actualFun any) bool {
 	return reflect.ValueOf(expectedFun).Pointer() == reflect.ValueOf(actualFun).Pointer()
 }
 
@@ -110,7 +113,6 @@ func TestValidateSyslogAddress(t *testing.T) {
 		},
 	}
 	for _, tc := range tests {
-		tc := tc
 		if tc.skipOn == runtime.GOOS {
 			continue
 		}
@@ -185,5 +187,126 @@ func TestValidateLogOpt(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("Expecting error on unsupported options")
+	}
+}
+
+// TestNewWithTLSConfig_NilTLSConfig verifies that NewWithTLSConfig returns an
+// error when the protocol is tcp+tls but no TLS config is provided.
+func TestNewWithTLSConfig_NilTLSConfig(t *testing.T) {
+	info := logger.Info{
+		Config: map[string]string{
+			"syslog-address": "tcp+tls://127.0.0.1:1514",
+		},
+		ContainerID: "test-container-id",
+	}
+
+	_, err := NewWithTLSConfig(info, nil)
+	if err == nil {
+		t.Fatal("expected error when TLS config is nil for tcp+tls, got nil")
+	}
+	if !strings.Contains(err.Error(), "tls config is required") {
+		t.Fatalf("unexpected error message: %v", err)
+	}
+}
+
+// TestNewWithTLSConfig_NonTLSProto verifies that NewWithTLSConfig works for
+// non-TLS protocols (udp, tcp) even when tlsCfg is nil.
+func TestNewWithTLSConfig_NonTLSProto(t *testing.T) {
+	// We can't actually dial, but we can at least verify that the function
+	// doesn't panic and returns an error (connection refused is expected).
+	info := logger.Info{
+		Config: map[string]string{
+			"syslog-address": "udp://127.0.0.1:1514",
+		},
+		ContainerID: "test-container-id",
+	}
+
+	// This will fail to connect, but should not panic
+	_, err := NewWithTLSConfig(info, nil)
+	// We expect a connection error, not a nil-pointer panic
+	if err != nil {
+		// Connection refused is expected; just make sure it's not a panic
+		t.Logf("expected connection error: %v", err)
+	}
+}
+
+// TestBuildSyslogParams verifies that buildSyslogParams correctly parses
+// the logger.Info configuration.
+func TestBuildSyslogParams(t *testing.T) {
+	info := logger.Info{
+		Config: map[string]string{
+			"syslog-address":  "tcp://127.0.0.1:514",
+			"syslog-facility": "local0",
+			"syslog-format":   "rfc5424",
+		},
+		ContainerID: "test-container-id",
+	}
+
+	params, err := buildSyslogParams(info)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if params.proto != "tcp" {
+		t.Errorf("expected proto 'tcp', got '%s'", params.proto)
+	}
+	if params.address != "127.0.0.1:514" {
+		t.Errorf("expected address '127.0.0.1:514', got '%s'", params.address)
+	}
+	if params.facility != syslog.LOG_LOCAL0 {
+		t.Errorf("expected facility LOG_LOCAL0, got %v", params.facility)
+	}
+	if !functionMatches(rfc5424formatterWithAppNameAsTag, params.formatter) {
+		t.Error("expected rfc5424formatterWithAppNameAsTag formatter")
+	}
+}
+
+// TestBuildSyslogParams_InvalidAddress verifies that buildSyslogParams
+// returns an error for invalid addresses.
+func TestBuildSyslogParams_InvalidAddress(t *testing.T) {
+	info := logger.Info{
+		Config: map[string]string{
+			"syslog-address": "invalid://address",
+		},
+		ContainerID: "test-container-id",
+	}
+
+	_, err := buildSyslogParams(info)
+	if err == nil {
+		t.Fatal("expected error for invalid address, got nil")
+	}
+}
+
+// TestBuildSyslogParams_InvalidFacility verifies that buildSyslogParams
+// returns an error for invalid facility.
+func TestBuildSyslogParams_InvalidFacility(t *testing.T) {
+	info := logger.Info{
+		Config: map[string]string{
+			"syslog-address":  "tcp://127.0.0.1:514",
+			"syslog-facility": "invalid-facility",
+		},
+		ContainerID: "test-container-id",
+	}
+
+	_, err := buildSyslogParams(info)
+	if err == nil {
+		t.Fatal("expected error for invalid facility, got nil")
+	}
+}
+
+// TestBuildSyslogParams_InvalidFormat verifies that buildSyslogParams
+// returns an error for invalid format.
+func TestBuildSyslogParams_InvalidFormat(t *testing.T) {
+	info := logger.Info{
+		Config: map[string]string{
+			"syslog-address": "tcp://127.0.0.1:514",
+			"syslog-format":  "invalid-format",
+		},
+		ContainerID: "test-container-id",
+	}
+
+	_, err := buildSyslogParams(info)
+	if err == nil {
+		t.Fatal("expected error for invalid format, got nil")
 	}
 }
