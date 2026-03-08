@@ -1,5 +1,7 @@
 // Modified by Devang on 2025-12-15
 // Changes: add NewWithTLSConfig for programmatic TLS Config.
+// Changes: add syslog-hostname config option for custom hostname.
+// Changes: add MSGID support in RFC5424 formatters using LogMessage.MsgID.
 package syslog // import "github.com/docker/docker/daemon/logger/syslog"
 
 import (
@@ -23,6 +25,12 @@ const (
 	name        = "syslog"
 	secureProto = "tcp+tls"
 	defaultPort = "514"
+
+	// msgIDPrefix is used to embed MSGID in the content string so that
+	// custom formatters can extract it. Format: \x00MSGID=<value>\x00
+	// This is a workaround since srslog's Formatter signature is fixed.
+	msgIDPrefix = "\x00MSGID="
+	msgIDSuffix = "\x00"
 )
 
 var facilities = map[string]syslog.Priority{
@@ -61,14 +69,34 @@ func init() {
 	}
 }
 
+// extractMsgID extracts an embedded MSGID from the content string.
+// Format: \x00MSGID=<value>\x00<actual content>
+// If no MSGID is embedded, returns "-" (NILVALUE per RFC5424) and the original content.
+func extractMsgID(content string) (msgID, actualContent string) {
+	if strings.HasPrefix(content, msgIDPrefix) {
+		// Find the end of MSGID marker
+		endIdx := strings.Index(content[len(msgIDPrefix):], msgIDSuffix)
+		if endIdx >= 0 {
+			msgID = content[len(msgIDPrefix) : len(msgIDPrefix)+endIdx]
+			actualContent = content[len(msgIDPrefix)+endIdx+len(msgIDSuffix):]
+			if msgID == "" {
+				msgID = "-" // NILVALUE
+			}
+			return msgID, actualContent
+		}
+	}
+	return "-", content // Default to NILVALUE
+}
+
 // rsyslog uses appname part of syslog message to fill in an %syslogtag% template
 // attribute in rsyslog.conf. In order to be backward compatible to rfc3164
 // tag will be also used as an appname
 func rfc5424formatterWithAppNameAsTag(p syslog.Priority, hostname, tag, content string) string {
 	timestamp := time.Now().Format(time.RFC3339)
 	pid := os.Getpid()
+	msgID, actualContent := extractMsgID(content)
 	msg := fmt.Sprintf("<%d>%d %s %s %s %d %s - %s",
-		p, 1, timestamp, hostname, tag, pid, tag, content)
+		p, 1, timestamp, hostname, tag, pid, msgID, actualContent)
 	return msg
 }
 
@@ -78,14 +106,15 @@ func rfc5424formatterWithAppNameAsTag(p syslog.Priority, hostname, tag, content 
 func rfc5424microformatterWithAppNameAsTag(p syslog.Priority, hostname, tag, content string) string {
 	timestamp := time.Now().Format("2006-01-02T15:04:05.000000Z07:00")
 	pid := os.Getpid()
+	msgID, actualContent := extractMsgID(content)
 	msg := fmt.Sprintf("<%d>%d %s %s %s %d %s - %s",
-		p, 1, timestamp, hostname, tag, pid, tag, content)
+		p, 1, timestamp, hostname, tag, pid, msgID, actualContent)
 	return msg
 }
 
 // newSyslogger is a small helper that dials syslog using either plain TCP/UDP or
-// tcp+tls depending on proto and sets the formatter/framer.
-func newSyslogger(proto, address string, facility syslog.Priority, tag string, formatter syslog.Formatter, framer syslog.Framer, tlsCfg *tls.Config) (logger.Logger, error) {
+// tcp+tls depending on proto and sets the formatter/framer/hostname.
+func newSyslogger(proto, address string, facility syslog.Priority, tag, hostname string, formatter syslog.Formatter, framer syslog.Framer, tlsCfg *tls.Config) (logger.Logger, error) {
 	var (
 		logWriter *syslog.Writer
 		err       error
@@ -106,6 +135,11 @@ func newSyslogger(proto, address string, facility syslog.Priority, tag string, f
 	logWriter.SetFormatter(formatter)
 	logWriter.SetFramer(framer)
 
+	// Set custom hostname if provided; otherwise srslog uses os.Hostname()
+	if hostname != "" {
+		logWriter.SetHostname(hostname)
+	}
+
 	return &syslogger{writer: logWriter}, nil
 }
 
@@ -114,13 +148,14 @@ type syslogParams struct {
 	tag       string
 	proto     string
 	address   string
+	hostname  string
 	facility  syslog.Priority
 	formatter syslog.Formatter
 	framer    syslog.Framer
 }
 
 // buildSyslogParams parses the common logger.Info fields (tag, address,
-// facility, format) into the concrete values needed to construct a syslogger.
+// facility, format, hostname) into the concrete values needed to construct a syslogger.
 // It is shared by both New and NewWithTLSConfig so that they stay in sync.
 func buildSyslogParams(info logger.Info) (*syslogParams, error) {
 	tag, err := loggerutils.ParseLogTag(info, loggerutils.DefaultTemplate)
@@ -143,10 +178,14 @@ func buildSyslogParams(info logger.Info) (*syslogParams, error) {
 		return nil, err
 	}
 
+	// Custom hostname; empty string means srslog will use os.Hostname()
+	hostname := info.Config["syslog-hostname"]
+
 	return &syslogParams{
 		tag:       tag,
 		proto:     proto,
 		address:   address,
+		hostname:  hostname,
 		facility:  facility,
 		formatter: formatter,
 		framer:    framer,
@@ -155,7 +194,7 @@ func buildSyslogParams(info logger.Info) (*syslogParams, error) {
 
 // New creates a syslog logger using the configuration passed in on
 // the context. Supported context configuration variables are
-// syslog-address, syslog-facility, syslog-format.
+// syslog-address, syslog-facility, syslog-format, syslog-hostname.
 func New(info logger.Info) (logger.Logger, error) {
 	params, err := buildSyslogParams(info)
 	if err != nil {
@@ -170,7 +209,7 @@ func New(info logger.Info) (logger.Logger, error) {
 		}
 	}
 
-	return newSyslogger(params.proto, params.address, params.facility, params.tag, params.formatter, params.framer, tlsCfg)
+	return newSyslogger(params.proto, params.address, params.facility, params.tag, params.hostname, params.formatter, params.framer, tlsCfg)
 }
 
 // NewWithTLSConfig is for programmatic use (not Docker engine). It allows the
@@ -183,7 +222,7 @@ func NewWithTLSConfig(info logger.Info, tlsCfg *tls.Config) (logger.Logger, erro
 		return nil, err
 	}
 
-	return newSyslogger(params.proto, params.address, params.facility, params.tag, params.formatter, params.framer, tlsCfg)
+	return newSyslogger(params.proto, params.address, params.facility, params.tag, params.hostname, params.formatter, params.framer, tlsCfg)
 }
 
 func (s *syslogger) Log(msg *logger.Message) error {
@@ -193,6 +232,15 @@ func (s *syslogger) Log(msg *logger.Message) error {
 
 	line := string(msg.Line)
 	source := msg.Source
+
+	// Embed MSGID in the content if present, so custom RFC5424 formatters can extract it.
+	// Format: \x00MSGID=<value>\x00<actual content>
+	// This is necessary because srslog's Formatter signature doesn't include MSGID.
+	msgID := msg.MsgID
+	if msgID != "" {
+		line = msgIDPrefix + msgID + msgIDSuffix + line
+	}
+
 	logger.PutMessage(msg)
 	if source == "stderr" {
 		return s.writer.Err(line)
@@ -241,7 +289,7 @@ func parseAddress(address string) (string, string, error) {
 }
 
 // ValidateLogOpt looks for syslog specific log options
-// syslog-address, syslog-facility.
+// syslog-address, syslog-facility, syslog-hostname, syslog-format.
 func ValidateLogOpt(cfg map[string]string) error {
 	for key := range cfg {
 		switch key {
@@ -251,6 +299,7 @@ func ValidateLogOpt(cfg map[string]string) error {
 		case "labels-regex":
 		case "syslog-address":
 		case "syslog-facility":
+		case "syslog-hostname":
 		case "syslog-tls-ca-cert":
 		case "syslog-tls-cert":
 		case "syslog-tls-key":

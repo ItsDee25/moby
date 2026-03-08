@@ -310,3 +310,168 @@ func TestBuildSyslogParams_InvalidFormat(t *testing.T) {
 		t.Fatal("expected error for invalid format, got nil")
 	}
 }
+
+// TestBuildSyslogParams_CustomHostname verifies that buildSyslogParams
+// correctly extracts the syslog-hostname config option.
+func TestBuildSyslogParams_CustomHostname(t *testing.T) {
+	info := logger.Info{
+		Config: map[string]string{
+			"syslog-address":  "tcp://127.0.0.1:514",
+			"syslog-hostname": "my-custom-host",
+		},
+		ContainerID: "test-container-id",
+	}
+
+	params, err := buildSyslogParams(info)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if params.hostname != "my-custom-host" {
+		t.Errorf("expected hostname 'my-custom-host', got '%s'", params.hostname)
+	}
+}
+
+// TestBuildSyslogParams_EmptyHostname verifies that when syslog-hostname
+// is not specified, hostname is empty (srslog will use os.Hostname()).
+func TestBuildSyslogParams_EmptyHostname(t *testing.T) {
+	info := logger.Info{
+		Config: map[string]string{
+			"syslog-address": "tcp://127.0.0.1:514",
+		},
+		ContainerID: "test-container-id",
+	}
+
+	params, err := buildSyslogParams(info)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if params.hostname != "" {
+		t.Errorf("expected empty hostname, got '%s'", params.hostname)
+	}
+}
+
+// TestValidateLogOpt_SyslogHostname verifies that syslog-hostname is
+// a valid configuration option.
+func TestValidateLogOpt_SyslogHostname(t *testing.T) {
+	cfg := map[string]string{
+		"syslog-address":  "tcp://127.0.0.1:514",
+		"syslog-hostname": "custom-host",
+	}
+
+	err := ValidateLogOpt(cfg)
+	if err != nil {
+		t.Fatalf("unexpected error for syslog-hostname: %v", err)
+	}
+}
+
+// TestExtractMsgID verifies the extractMsgID function correctly
+// extracts embedded MSGID from content.
+func TestExtractMsgID(t *testing.T) {
+	tests := []struct {
+		name            string
+		content         string
+		expectedMsgID   string
+		expectedContent string
+	}{
+		{
+			name:            "no msgid",
+			content:         "hello world",
+			expectedMsgID:   "-",
+			expectedContent: "hello world",
+		},
+		{
+			name:            "with msgid",
+			content:         "\x00MSGID=MSG123\x00hello world",
+			expectedMsgID:   "MSG123",
+			expectedContent: "hello world",
+		},
+		{
+			name:            "empty msgid",
+			content:         "\x00MSGID=\x00hello world",
+			expectedMsgID:   "-",
+			expectedContent: "hello world",
+		},
+		{
+			name:            "msgid with special chars",
+			content:         "\x00MSGID=event-1234-abc\x00some log message",
+			expectedMsgID:   "event-1234-abc",
+			expectedContent: "some log message",
+		},
+		{
+			name:            "incomplete prefix",
+			content:         "\x00MSGI=test\x00data",
+			expectedMsgID:   "-",
+			expectedContent: "\x00MSGI=test\x00data",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			msgID, actualContent := extractMsgID(tc.content)
+			if msgID != tc.expectedMsgID {
+				t.Errorf("expected msgID '%s', got '%s'", tc.expectedMsgID, msgID)
+			}
+			if actualContent != tc.expectedContent {
+				t.Errorf("expected content '%s', got '%s'", tc.expectedContent, actualContent)
+			}
+		})
+	}
+}
+
+// TestRFC5424FormatterWithMsgID verifies that the RFC5424 formatter
+// correctly extracts and uses the embedded MSGID.
+func TestRFC5424FormatterWithMsgID(t *testing.T) {
+	syslog := syslog.LOG_LOCAL0 | syslog.LOG_INFO
+
+	// Test with embedded MSGID
+	content := "\x00MSGID=TEST-EVENT-001\x00This is the log message\n"
+	formatted := rfc5424formatterWithAppNameAsTag(syslog, "testhost", "myapp", content)
+
+	// Should contain the MSGID
+	if !strings.Contains(formatted, "TEST-EVENT-001") {
+		t.Errorf("formatted message should contain MSGID 'TEST-EVENT-001', got: %s", formatted)
+	}
+
+	// Should contain the actual content without the MSGID prefix
+	if !strings.Contains(formatted, "This is the log message") {
+		t.Errorf("formatted message should contain actual content, got: %s", formatted)
+	}
+
+	// Should NOT contain the raw prefix
+	if strings.Contains(formatted, "\x00MSGID=") {
+		t.Errorf("formatted message should not contain raw MSGID prefix, got: %s", formatted)
+	}
+}
+
+// TestRFC5424FormatterWithoutMsgID verifies that the RFC5424 formatter
+// uses "-" (NILVALUE) when no MSGID is embedded.
+func TestRFC5424FormatterWithoutMsgID(t *testing.T) {
+	syslog := syslog.LOG_LOCAL0 | syslog.LOG_INFO
+
+	content := "Plain log message without MSGID\n"
+	formatted := rfc5424formatterWithAppNameAsTag(syslog, "testhost", "myapp", content)
+
+	// Verify it contains the content
+	if !strings.Contains(formatted, "Plain log message without MSGID") {
+		t.Errorf("formatted message should contain content, got: %s", formatted)
+	}
+}
+
+// TestRFC5424MicroFormatterWithMsgID verifies the microsecond variant
+// also correctly handles MSGID.
+func TestRFC5424MicroFormatterWithMsgID(t *testing.T) {
+	syslog := syslog.LOG_LOCAL0 | syslog.LOG_INFO
+
+	content := "\x00MSGID=MICRO-EVENT\x00Microsecond precision log\n"
+	formatted := rfc5424microformatterWithAppNameAsTag(syslog, "testhost", "myapp", content)
+
+	if !strings.Contains(formatted, "MICRO-EVENT") {
+		t.Errorf("formatted message should contain MSGID 'MICRO-EVENT', got: %s", formatted)
+	}
+
+	if !strings.Contains(formatted, "Microsecond precision log") {
+		t.Errorf("formatted message should contain actual content, got: %s", formatted)
+	}
+}

@@ -61,6 +61,7 @@ type LogMessage struct {
 	Timestamp    time.Time
 	Attrs        []LogAttr
 	PLogMetaData *PartialLogMetaData
+	MsgID        string
 
 	// Err is an error associated with a message. Completeness of a message
 	// with Err is not expected, tho it may be partially complete (fields may

@@ -24,5 +24,7 @@ Licensed under the Apache License, Version 2.0.
 
 Modifications:
 - daemon/logger/syslog/syslog.go: Added NewWithTLSConfig for programmatic TLS configuration.
-- daemon/logger/syslog/syslog_test.go: Added unit tests for NewWithTLSConfig.
+- daemon/logger/syslog/syslog.go: Added syslog-hostname config option for custom hostname.
+- daemon/logger/syslog/syslog.go: Added MSGID support in RFC5424 formatters via LogMessage.MsgID.
+- daemon/logger/syslog/syslog_test.go: Added unit tests for NewWithTLSConfig, hostname, and MSGID.
 --------------------------------------------------------------------------------
